@@ -26,7 +26,7 @@ OpenStackControlPlane (openstack-operator)
 
 RabbitMq (infra-operator, rabbitmq.openstack.org/v1beta1)
   Spec.TargetVersion      -> desired version (e.g., "4.2"), set by openstack-operator
-  Spec.QueueType           -> "Mirrored" or "Quorum"
+  Spec.QueueType           -> "Mirrored", "Quorum", or "QuorumStreams"
   Spec.ContainerImage      -> RabbitMQ container image
 
   Status.CurrentVersion    -> currently deployed version
@@ -238,7 +238,7 @@ The `reconcileRabbitMQ()` function in openstack-operator also handles migration:
 - Rejects `QueueType=Mirrored` with `TargetVersion` 4.x+
 - Rejects version downgrades (e.g., 4.2 -> 3.9)
 - Rejects scale-down (reducing replicas)
-- Validates `QueueType` is one of `Mirrored` or `Quorum`
+- Validates `QueueType` is one of `Mirrored`, `Quorum`, or `QuorumStreams`
 
 ## Upgrade State Machine
 
