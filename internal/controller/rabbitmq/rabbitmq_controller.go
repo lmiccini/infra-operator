@@ -228,12 +228,15 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 					"targetVersion", *instance.Spec.TargetVersion)
 			}
 		}
-		// Check for Mirrored → Quorum queue type migration (without version change)
-		if !requiresWipe && instance.Spec.QueueType != nil && *instance.Spec.QueueType == rabbitmqv1beta1.QueueTypeQuorum {
+		// Check for Mirrored → Quorum (or QuorumStreams) queue type migration
+		// without a version change. Both quorum-based types store queues in a
+		// format that cannot coexist with classic mirrored queues.
+		if !requiresWipe && instance.Spec.QueueType != nil && instance.Spec.QueueType.IsQuorumBased() {
 			if instance.Status.QueueType == rabbitmqv1beta1.QueueTypeMirrored {
 				requiresWipe = true
 				instance.Status.WipeReason = rabbitmqv1beta1.WipeReasonQueueTypeMigration
-				Log.Info("Queue type change from Mirrored to Quorum requires storage wipe")
+				Log.Info("Queue type change from Mirrored to a quorum-based type requires storage wipe",
+					"queueType", *instance.Spec.QueueType)
 			}
 		}
 	}
@@ -741,7 +744,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 		// Set ProxyRequired NOW so the recreated StatefulSet includes the proxy
 		// sidecar from the start. This avoids a double restart and ensures clients
 		// never connect to quorum queues without the durability proxy.
-		if instance.Status.ProxyRequired != "True" && instance.Spec.QueueType != nil && *instance.Spec.QueueType == rabbitmqv1beta1.QueueTypeQuorum {
+		if instance.Status.ProxyRequired != "True" && instance.Spec.QueueType != nil && instance.Spec.QueueType.IsQuorumBased() {
 			isVersionUpgradeWithMigration := instance.Spec.TargetVersion != nil && *instance.Spec.TargetVersion != "" &&
 				rabbitmq.Is3xTo4xUpgrade(instance.Status.CurrentVersion, *instance.Spec.TargetVersion)
 			isQueueTypeMigration := instance.Status.WipeReason == rabbitmqv1beta1.WipeReasonQueueTypeMigration
@@ -952,19 +955,34 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 		}
 		instance.Status.Conditions.MarkTrue(condition.CreateServiceReadyCondition, condition.CreateServiceReadyMessage)
 
-		// Sync Status.QueueType with Spec.QueueType
+		// Sync Status.QueueType with Spec.QueueType and manage the queue
+		// policies implied by the queue type.
 		if instance.Spec.QueueType != nil {
+			queueType := *instance.Spec.QueueType
+
 			replicas := int32(1)
 			if instance.Spec.Replicas != nil {
 				replicas = *instance.Spec.Replicas
 			}
 
-			// Apply or remove ha-all policy based on queue type and replica count.
-			// The policy is only meaningful for multi-replica Mirrored clusters.
-			if *instance.Spec.QueueType == rabbitmqv1beta1.QueueTypeMirrored && replicas > 1 && instance.Status.QueueType != rabbitmqv1beta1.QueueTypeMirrored {
-				Log.Info("Applying ha-all policy for Mirrored queues")
-				if err := ensureMirroredPolicy(ctx, helper, instance); err != nil {
-					Log.Error(err, "Could not apply ha-all policy")
+			if queueType == rabbitmqv1beta1.QueueTypeMirrored {
+				// The ha-all policy is only meaningful for multi-replica
+				// Mirrored clusters.
+				if replicas > 1 && instance.Status.QueueType != rabbitmqv1beta1.QueueTypeMirrored {
+					Log.Info("Applying ha-all policy for Mirrored queues")
+					if err := ensureMirroredPolicy(ctx, helper, instance); err != nil {
+						Log.Error(err, "Could not apply ha-all policy")
+						instance.Status.Conditions.Set(condition.FalseCondition(
+							condition.DeploymentReadyCondition,
+							condition.ErrorReason,
+							condition.SeverityWarning,
+							condition.DeploymentReadyErrorMessage, err.Error()))
+						return ctrl.Result{}, err
+					}
+				}
+				// Drop stream fanout policies when not using QuorumStreams.
+				if err := deleteStreamFanoutPolicies(ctx, helper, instance); err != nil {
+					Log.Error(err, "Could not remove stream fanout policies")
 					instance.Status.Conditions.Set(condition.FalseCondition(
 						condition.DeploymentReadyCondition,
 						condition.ErrorReason,
@@ -972,27 +990,53 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (result ct
 						condition.DeploymentReadyErrorMessage, err.Error()))
 					return ctrl.Result{}, err
 				}
+				// Track the queue type even for single-replica clusters so
+				// upgrades detect Mirrored → quorum-based migrations.
 				instance.Status.QueueType = rabbitmqv1beta1.QueueTypeMirrored
-			} else if *instance.Spec.QueueType == rabbitmqv1beta1.QueueTypeMirrored && replicas <= 1 && instance.Status.QueueType != rabbitmqv1beta1.QueueTypeMirrored {
-				// Single-replica Mirrored: no ha-all policy needed, but still
-				// track the queue type in status so upgrades detect Mirrored→Quorum.
-				instance.Status.QueueType = rabbitmqv1beta1.QueueTypeMirrored
-			} else if *instance.Spec.QueueType != rabbitmqv1beta1.QueueTypeMirrored && instance.Status.QueueType == rabbitmqv1beta1.QueueTypeMirrored {
-				Log.Info("QueueType changed from Mirrored, removing ha-all policy")
-				if err := deleteMirroredPolicy(ctx, helper, instance); err != nil {
-					Log.Error(err, "Could not remove ha-all policy")
-					instance.Status.Conditions.Set(condition.FalseCondition(
-						condition.DeploymentReadyCondition,
-						condition.ErrorReason,
-						condition.SeverityWarning,
-						condition.DeploymentReadyErrorMessage, err.Error()))
-					return ctrl.Result{}, err
+			} else {
+				if instance.Status.QueueType == rabbitmqv1beta1.QueueTypeMirrored {
+					Log.Info("QueueType changed from Mirrored, removing ha-all policy")
+					if err := deleteMirroredPolicy(ctx, helper, instance); err != nil {
+						Log.Error(err, "Could not remove ha-all policy")
+						instance.Status.Conditions.Set(condition.FalseCondition(
+							condition.DeploymentReadyCondition,
+							condition.ErrorReason,
+							condition.SeverityWarning,
+							condition.DeploymentReadyErrorMessage, err.Error()))
+						return ctrl.Result{}, err
+					}
 				}
-			}
 
-			if *instance.Spec.QueueType == rabbitmqv1beta1.QueueTypeQuorum && instance.Status.QueueType != rabbitmqv1beta1.QueueTypeQuorum {
-				Log.Info("Setting queue type status to Quorum")
-				instance.Status.QueueType = rabbitmqv1beta1.QueueTypeQuorum
+				if queueType == rabbitmqv1beta1.QueueTypeQuorumStreams {
+					Log.Info("Applying stream fanout policies for QuorumStreams queues")
+					if err := ensureStreamFanoutPolicies(ctx, helper, instance); err != nil {
+						Log.Error(err, "Could not apply stream fanout policies")
+						instance.Status.Conditions.Set(condition.FalseCondition(
+							condition.DeploymentReadyCondition,
+							condition.ErrorReason,
+							condition.SeverityWarning,
+							condition.DeploymentReadyErrorMessage, err.Error()))
+						return ctrl.Result{}, err
+					}
+				} else {
+					if instance.Status.QueueType == rabbitmqv1beta1.QueueTypeQuorumStreams {
+						Log.Info("QueueType changed from QuorumStreams, removing stream fanout policies")
+					}
+					if err := deleteStreamFanoutPolicies(ctx, helper, instance); err != nil {
+						Log.Error(err, "Could not remove stream fanout policies")
+						instance.Status.Conditions.Set(condition.FalseCondition(
+							condition.DeploymentReadyCondition,
+							condition.ErrorReason,
+							condition.SeverityWarning,
+							condition.DeploymentReadyErrorMessage, err.Error()))
+						return ctrl.Result{}, err
+					}
+				}
+
+				if instance.Status.QueueType != queueType {
+					Log.Info("Setting queue type status", "queueType", queueType)
+					instance.Status.QueueType = queueType
+				}
 			}
 		}
 	}
@@ -1233,6 +1277,79 @@ func deleteMirroredPolicy(ctx context.Context, helper *helper.Helper, instance *
 		return err
 	}
 	return helper.GetClient().Delete(ctx, policy)
+}
+
+// ensureStreamFanoutPolicies creates or updates the policies required by a
+// QuorumStreams cluster: one bounding fanout stream size and one expiring the
+// legacy per-subscriber fanout queues.
+func ensureStreamFanoutPolicies(
+	ctx context.Context,
+	helper *helper.Helper,
+	instance *rabbitmqv1beta1.RabbitMq,
+) error {
+	builders := []func(*rabbitmqv1beta1.RabbitMq) (*rabbitmqv1beta1.RabbitMQPolicy, error){
+		rabbitmq.StreamFanoutPolicy,
+		rabbitmq.FanoutQueueCleanupPolicy,
+	}
+
+	for _, build := range builders {
+		desired, err := build(instance)
+		if err != nil {
+			return err
+		}
+
+		policy := &rabbitmqv1beta1.RabbitMQPolicy{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      desired.Name,
+				Namespace: desired.Namespace,
+			},
+		}
+		_, err = controllerutil.CreateOrPatch(ctx, helper.GetClient(), policy, func() error {
+			if err := controllerutil.SetControllerReference(instance, policy, helper.GetScheme()); err != nil {
+				return err
+			}
+			policy.Spec = desired.Spec
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// deleteStreamFanoutPolicies removes the policies created by
+// ensureStreamFanoutPolicies. Only resources controlled by this RabbitMq
+// instance are deleted.
+func deleteStreamFanoutPolicies(
+	ctx context.Context,
+	helper *helper.Helper,
+	instance *rabbitmqv1beta1.RabbitMq,
+) error {
+	for _, suffix := range []string{
+		rabbitmq.StreamFanoutPolicySuffix,
+		rabbitmq.FanoutQueueCleanupPolicySuffix,
+	} {
+		policy := &rabbitmqv1beta1.RabbitMQPolicy{}
+		key := types.NamespacedName{
+			Name:      instance.Name + suffix,
+			Namespace: instance.Namespace,
+		}
+		err := helper.GetClient().Get(ctx, key, policy)
+		if k8s_errors.IsNotFound(err) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if !metav1.IsControlledBy(policy, instance) {
+			continue
+		}
+		if err := helper.GetClient().Delete(ctx, policy); err != nil && !k8s_errors.IsNotFound(err) {
+			return err
+		}
+	}
+	return nil
 }
 
 func (r *Reconciler) reconcileDelete(ctx context.Context, instance *rabbitmqv1beta1.RabbitMq, helper *helper.Helper) (ctrl.Result, error) {

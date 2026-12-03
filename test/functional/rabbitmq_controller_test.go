@@ -90,6 +90,57 @@ var _ = Describe("RabbitMQ Controller", func() {
 			}, timeout, interval).Should(Succeed())
 		})
 
+		It("preserves explicitly set QueueType=QuorumStreams", func() {
+			spec := GetDefaultRabbitMQSpec()
+			spec["queueType"] = "QuorumStreams"
+			rabbitmq := CreateRabbitMQ(rabbitmqName, spec)
+			DeferCleanup(th.DeleteInstance, rabbitmq)
+
+			Eventually(func(g Gomega) {
+				instance := GetRabbitMQ(rabbitmqName)
+				g.Expect(instance.Spec.QueueType).ToNot(BeNil())
+				g.Expect(*instance.Spec.QueueType).To(Equal(rabbitmqv1.QueueTypeQuorumStreams))
+			}, timeout, interval).Should(Succeed())
+		})
+
+	})
+
+	When("a RabbitMQ cluster uses QuorumStreams queues", func() {
+		BeforeEach(func() {
+			spec := GetDefaultRabbitMQSpec()
+			spec["queueType"] = "QuorumStreams"
+			rabbitmq := CreateRabbitMQ(rabbitmqName, spec)
+			DeferCleanup(th.DeleteInstance, rabbitmq)
+
+			SimulateRabbitMQClusterReady(rabbitmqName)
+		})
+
+		It("should apply the stream bounds and legacy fanout cleanup policies", func() {
+			Eventually(func(g Gomega) {
+				instance := GetRabbitMQ(rabbitmqName)
+				g.Expect(instance.Status.QueueType).To(Equal(rabbitmqv1.QueueTypeQuorumStreams))
+			}, timeout, interval).Should(Succeed())
+
+			streamPolicy := GetRabbitMQPolicy(types.NamespacedName{
+				Name:      rabbitmqName.Name + "-stream-fanout",
+				Namespace: namespace,
+			})
+			Expect(streamPolicy.Spec.RabbitmqClusterName).To(Equal(rabbitmqName.Name))
+			Expect(streamPolicy.Spec.Name).To(Equal("stream-fanout"))
+			Expect(streamPolicy.Spec.ApplyTo).To(Equal("queues"))
+			Expect(streamPolicy.Spec.Pattern).To(Equal(".*_fanout$"))
+			Expect(string(streamPolicy.Spec.Definition.Raw)).To(ContainSubstring("max-length-bytes"))
+			Expect(string(streamPolicy.Spec.Definition.Raw)).To(ContainSubstring("stream-max-segment-size-bytes"))
+
+			cleanupPolicy := GetRabbitMQPolicy(types.NamespacedName{
+				Name:      rabbitmqName.Name + "-fanout-queue-cleanup",
+				Namespace: namespace,
+			})
+			Expect(cleanupPolicy.Spec.Name).To(Equal("fanout-queue-cleanup"))
+			Expect(cleanupPolicy.Spec.ApplyTo).To(Equal("queues"))
+			Expect(cleanupPolicy.Spec.Pattern).To(Equal(".*_fanout_.*"))
+			Expect(string(cleanupPolicy.Spec.Definition.Raw)).To(ContainSubstring("expires"))
+		})
 	})
 
 	When("a default RabbitMQ gets created", func() {

@@ -59,7 +59,20 @@ const (
 	QueueTypeMirrored QueueType = "Mirrored"
 	// QueueTypeQuorum - quorum queue type
 	QueueTypeQuorum QueueType = "Quorum"
+	// QueueTypeQuorumStreams - quorum queues for regular, reply and RPC traffic,
+	// with fanout exchanges offloaded to stream queues. Requires clients to set
+	// oslo.messaging's rabbit_stream_fanout option; the operator applies the
+	// broker-side stream bounds and legacy fanout queue cleanup policies.
+	QueueTypeQuorumStreams QueueType = "QuorumStreams"
 )
+
+// IsQuorumBased returns true for queue types whose non-stream queues are quorum
+// queues. Both Quorum and QuorumStreams require clients to use
+// rabbit_transient_quorum_queue; QuorumStreams additionally uses stream queues
+// for fanout exchanges.
+func (qt QueueType) IsQuorumBased() bool {
+	return qt == QueueTypeQuorum || qt == QueueTypeQuorumStreams
+}
 
 // UpgradePhase tracks the current phase of a version upgrade or queue migration.
 type UpgradePhase string
@@ -200,11 +213,13 @@ type RabbitMqSpecCore struct {
 	TopologyRef *topologyv1.TopoRef `json:"topologyRef,omitempty"`
 
 	// +kubebuilder:validation:Optional
-	// +kubebuilder:validation:Enum=Mirrored;Quorum;""
+	// +kubebuilder:validation:Enum=Mirrored;Quorum;QuorumStreams;""
 	// +operator-sdk:csv:customresourcedefinitions:type=spec
 	// QueueType - the default queue type for the cluster.
-	// Allowed values: Mirrored, Quorum. New clusters default to Quorum.
+	// Allowed values: Mirrored, Quorum, QuorumStreams. New clusters default to Quorum.
 	// Existing clusters without a value default to Mirrored.
+	// QuorumStreams uses quorum queues for regular traffic and a stream queue per
+	// fanout exchange, and requires RabbitMQ 3.9 or later.
 	QueueType *QueueType `json:"queueType,omitempty"`
 
 	// +kubebuilder:validation:Optional

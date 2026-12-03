@@ -16,7 +16,12 @@ limitations under the License.
 
 package v1beta1
 
-import "testing"
+import (
+	"testing"
+
+	"k8s.io/apimachinery/pkg/util/validation/field"
+	"k8s.io/utils/ptr"
+)
 
 func TestSpecCoreDefault_MigratesOldGracePeriod(t *testing.T) {
 	oldDefault := int64(604800)
@@ -63,5 +68,68 @@ func TestSpecCoreDefault_PreservesNewDefault(t *testing.T) {
 	}
 	if *spec.TerminationGracePeriodSeconds != 60 {
 		t.Errorf("TerminationGracePeriodSeconds = %d, want 60", *spec.TerminationGracePeriodSeconds)
+	}
+}
+
+func TestValidateQueueType(t *testing.T) {
+	tests := []struct {
+		name          string
+		queueType     QueueType
+		targetVersion *string
+		wantErrs      int
+	}{
+		{name: "mirrored", queueType: QueueTypeMirrored, wantErrs: 0},
+		{name: "quorum", queueType: QueueTypeQuorum, wantErrs: 0},
+		{name: "quorum streams", queueType: QueueTypeQuorumStreams, wantErrs: 0},
+		{
+			name:          "mirrored on 4.x",
+			queueType:     QueueTypeMirrored,
+			targetVersion: ptr.To("4.2"),
+			wantErrs:      1,
+		},
+		{
+			name:          "quorum streams on 3.9",
+			queueType:     QueueTypeQuorumStreams,
+			targetVersion: ptr.To("3.9"),
+			wantErrs:      0,
+		},
+		{
+			name:          "quorum streams on 3.8",
+			queueType:     QueueTypeQuorumStreams,
+			targetVersion: ptr.To("3.8"),
+			wantErrs:      1,
+		},
+		{name: "unknown value", queueType: QueueType("Bogus"), wantErrs: 1},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			spec := RabbitMqSpecCore{
+				QueueType:     ptr.To(tt.queueType),
+				TargetVersion: tt.targetVersion,
+			}
+			got := spec.ValidateQueueType(field.NewPath("spec"))
+			if len(got) != tt.wantErrs {
+				t.Errorf("ValidateQueueType() returned %d errors, want %d: %v",
+					len(got), tt.wantErrs, got)
+			}
+		})
+	}
+}
+
+func TestQueueTypeIsQuorumBased(t *testing.T) {
+	tests := []struct {
+		queueType QueueType
+		want      bool
+	}{
+		{QueueTypeMirrored, false},
+		{QueueTypeQuorum, true},
+		{QueueTypeQuorumStreams, true},
+		{QueueType(""), false},
+	}
+	for _, tt := range tests {
+		if got := tt.queueType.IsQuorumBased(); got != tt.want {
+			t.Errorf("%q.IsQuorumBased() = %t, want %t", tt.queueType, got, tt.want)
+		}
 	}
 }

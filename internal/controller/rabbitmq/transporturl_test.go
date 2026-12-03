@@ -40,7 +40,7 @@ func TestCreateTransportURLSecret(t *testing.T) {
 		port       string
 		vhost      string
 		tlsEnabled bool
-		quorum     bool
+		queueType  rabbitmqv1.QueueType
 		wantURL    string
 	}{
 		{
@@ -104,14 +104,25 @@ func TestCreateTransportURLSecret(t *testing.T) {
 			wantURL:    "rabbit://nova:p%40ss@rabbit-0.svc:5672,nova:p%40ss@rabbit-1.svc:5672/?ssl=0",
 		},
 		{
-			name:       "quorum flag set",
+			name:       "quorum queue type",
 			username:   "nova",
 			password:   "secret",
 			hosts:      []string{"rabbitmq.openstack.svc"},
 			port:       "5672",
 			vhost:      "/",
 			tlsEnabled: false,
-			quorum:     true,
+			queueType:  rabbitmqv1.QueueTypeQuorum,
+			wantURL:    "rabbit://nova:secret@rabbitmq.openstack.svc:5672/?ssl=0",
+		},
+		{
+			name:       "quorum streams queue type",
+			username:   "nova",
+			password:   "secret",
+			hosts:      []string{"rabbitmq.openstack.svc"},
+			port:       "5672",
+			vhost:      "/",
+			tlsEnabled: false,
+			queueType:  rabbitmqv1.QueueTypeQuorumStreams,
 			wantURL:    "rabbit://nova:secret@rabbitmq.openstack.svc:5672/?ssl=0",
 		},
 		{
@@ -134,22 +145,28 @@ func TestCreateTransportURLSecret(t *testing.T) {
 			secret := r.createTransportURLSecret(
 				instance, tt.username, tt.password,
 				tt.hosts, tt.port, tt.vhost,
-				tt.tlsEnabled, tt.quorum,
+				tt.tlsEnabled, tt.queueType,
 			)
 
-			gotURL := string(secret.Data["transport_url"])
+			gotURL := string(secret.Data[rabbitmqv1.TransportURLSecretTransportURLKey])
 			if gotURL != tt.wantURL {
 				t.Errorf("transport_url mismatch\n  got:  %s\n  want: %s", gotURL, tt.wantURL)
 			}
 
-			if tt.quorum {
-				if string(secret.Data["quorumqueues"]) != "true" {
+			if tt.queueType.IsQuorumBased() {
+				if string(secret.Data[rabbitmqv1.TransportURLSecretQuorumQueuesKey]) != "true" {
 					t.Error("expected quorumqueues=true in secret data")
 				}
-			} else {
-				if _, ok := secret.Data["quorumqueues"]; ok {
-					t.Error("unexpected quorumqueues key in secret data")
+			} else if _, ok := secret.Data[rabbitmqv1.TransportURLSecretQuorumQueuesKey]; ok {
+				t.Error("unexpected quorumqueues key in secret data")
+			}
+
+			if tt.queueType == rabbitmqv1.QueueTypeQuorumStreams {
+				if string(secret.Data[rabbitmqv1.TransportURLSecretStreamFanoutKey]) != "true" {
+					t.Error("expected streamfanout=true in secret data")
 				}
+			} else if _, ok := secret.Data[rabbitmqv1.TransportURLSecretStreamFanoutKey]; ok {
+				t.Error("unexpected streamfanout key in secret data")
 			}
 		})
 	}

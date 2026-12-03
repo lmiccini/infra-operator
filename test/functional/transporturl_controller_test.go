@@ -1920,6 +1920,34 @@ var _ = Describe("TransportURL controller", func() {
 		})
 	})
 
+	When("a TransportURL targets a QuorumStreams RabbitMQ", func() {
+		BeforeEach(func() {
+			spec := GetDefaultRabbitMQClusterSpec(false)
+			spec["queueType"] = "QuorumStreams"
+			CreateRabbitMQCluster(rabbitmqClusterName, spec)
+			DeferCleanup(DeleteRabbitMQCluster, rabbitmqClusterName)
+
+			transportURLSpec := map[string]any{
+				"rabbitmqClusterName": rabbitmqClusterName.Name,
+			}
+			DeferCleanup(th.DeleteInstance, CreateTransportURL(transportURLName, transportURLSpec))
+		})
+
+		It("should advertise quorum queues and stream fanout separately", func() {
+			SimulateRabbitMQClusterReady(rabbitmqClusterName)
+
+			Eventually(func(g Gomega) {
+				s := th.GetSecret(transportURLSecretName)
+				g.Expect(s.Data).To(HaveKeyWithValue("quorumqueues", []byte("true")))
+				g.Expect(s.Data).To(HaveKeyWithValue("streamfanout", []byte("true")),
+					"TransportURL should distinguish QuorumStreams from Quorum")
+				tr := &rabbitmqv1.TransportURL{}
+				g.Expect(k8sClient.Get(ctx, transportURLName, tr)).To(Succeed())
+				g.Expect(tr.Status.QueueType).To(Equal(rabbitmqv1.QueueTypeQuorumStreams))
+			}, timeout, interval).Should(Succeed())
+		})
+	})
+
 	When("TransportURL is created without username or userRef (default credentials)", func() {
 		BeforeEach(func() {
 			CreateRabbitMQCluster(rabbitmqClusterName, GetDefaultRabbitMQClusterSpec(false))

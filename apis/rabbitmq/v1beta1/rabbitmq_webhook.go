@@ -414,18 +414,26 @@ func (spec *RabbitMqSpecCore) validateVersionDowngrade(old RabbitMqSpecCore, bas
 	return allErrs
 }
 
-// ValidateQueueType validates that QueueType is one of the allowed values
-// and rejects Mirrored queues with RabbitMQ 4.x+ (which dropped mirrored queue support).
-// The defaulting webhook forces Mirrored → Quorum for 4.x upgrades, so this
-// validation acts as a safety net in case defaulting is bypassed.
+// ValidateQueueType validates that QueueType is one of the allowed values,
+// rejects Mirrored queues with RabbitMQ 4.x+ (which dropped mirrored queue
+// support), and rejects QuorumStreams with RabbitMQ versions older than 3.9
+// (which introduced streams). The defaulting webhook forces Mirrored → Quorum
+// for 4.x upgrades, so the Mirrored check acts as a safety net in case
+// defaulting is bypassed.
 func (spec *RabbitMqSpecCore) ValidateQueueType(basePath *field.Path) field.ErrorList {
 	var allErrs field.ErrorList
 	if spec.QueueType != nil {
-		if *spec.QueueType != QueueTypeMirrored && *spec.QueueType != QueueTypeQuorum {
+		if *spec.QueueType != QueueTypeMirrored &&
+			*spec.QueueType != QueueTypeQuorum &&
+			*spec.QueueType != QueueTypeQuorumStreams {
 			allErrs = append(allErrs, field.NotSupported(
 				basePath.Child("queueType"),
 				string(*spec.QueueType),
-				[]string{string(QueueTypeMirrored), string(QueueTypeQuorum)},
+				[]string{
+					string(QueueTypeMirrored),
+					string(QueueTypeQuorum),
+					string(QueueTypeQuorumStreams),
+				},
 			))
 		}
 		if *spec.QueueType == QueueTypeMirrored && spec.TargetVersion != nil &&
@@ -435,6 +443,17 @@ func (spec *RabbitMqSpecCore) ValidateQueueType(basePath *field.Path) field.Erro
 				string(*spec.QueueType),
 				fmt.Sprintf("Mirrored queues are not supported with RabbitMQ %s; use Quorum", *spec.TargetVersion),
 			))
+		}
+		if *spec.QueueType == QueueTypeQuorumStreams && spec.TargetVersion != nil &&
+			*spec.TargetVersion != "" {
+			if v, err := ParseRabbitMQVersion(*spec.TargetVersion); err == nil &&
+				(v.Major < 3 || (v.Major == 3 && v.Minor < 9)) {
+				allErrs = append(allErrs, field.Invalid(
+					basePath.Child("queueType"),
+					string(*spec.QueueType),
+					fmt.Sprintf("QuorumStreams requires RabbitMQ 3.9 or later (targetVersion: %s)", *spec.TargetVersion),
+				))
+			}
 		}
 	}
 	return allErrs

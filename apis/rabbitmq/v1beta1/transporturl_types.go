@@ -21,6 +21,22 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
+// Keys in the Secret referenced by TransportURL.Status.SecretName. Service
+// operators consume these keys to configure their oslo.messaging client.
+const (
+	// TransportURLSecretTransportURLKey holds the AMQP transport URL.
+	TransportURLSecretTransportURLKey = "transport_url"
+	// TransportURLSecretQuorumQueuesKey is set to "true" when the cluster uses
+	// quorum queues (Quorum or QuorumStreams). Consumers should set
+	// rabbit_transient_quorum_queue=true.
+	TransportURLSecretQuorumQueuesKey = "quorumqueues"
+	// TransportURLSecretStreamFanoutKey is set to "true" only when the cluster
+	// uses QuorumStreams. Consumers should set rabbit_stream_fanout=true and a
+	// non-zero rabbit_qos_prefetch_count in addition to the quorum queue
+	// options. Consumers that do not know the key ignore it.
+	TransportURLSecretStreamFanoutKey = "streamfanout"
+)
+
 // TransportURLSpec defines the desired state of TransportURL
 type TransportURLSpec struct {
 	// +kubebuilder:validation:Required

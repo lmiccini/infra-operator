@@ -64,16 +64,37 @@ func (tc *TestHelper) AssertTransportURLDoesNotExist(name types.NamespacedName) 
 	}, tc.Timeout, tc.Interval).Should(gomega.Succeed())
 }
 
-// CreateTransportURLSecret function creats a transporturl secret, eventually with quorumqueues=true
+// CreateTransportURLSecret creates a transporturl secret, with
+// quorumqueues=true when quorum is set. For QuorumStreams use
+// CreateTransportURLSecretWithQueueType.
 func (tc *TestHelper) CreateTransportURLSecret(namespace string, name string, quorum bool) *corev1.Secret {
-	tc.Logger.Info("Secret created with quorum queues", "name", name)
+	queueType := rabbitmqv1.QueueTypeMirrored
+	if quorum {
+		queueType = rabbitmqv1.QueueTypeQuorum
+	}
+	return tc.CreateTransportURLSecretWithQueueType(namespace, name, queueType)
+}
+
+// CreateTransportURLSecretWithQueueType creates a transporturl secret for the
+// given queue type. quorumqueues=true is set for quorum-based types, and
+// streamfanout=true is set for QuorumStreams so consumers can distinguish it
+// from Quorum.
+func (tc *TestHelper) CreateTransportURLSecretWithQueueType(
+	namespace string,
+	name string,
+	queueType rabbitmqv1.QueueType,
+) *corev1.Secret {
+	tc.Logger.Info("Secret created", "name", name, "queueType", queueType)
 
 	secretData := map[string][]byte{
-		"transport_url": []byte(fmt.Sprintf("rabbit://%s/fake", name)),
+		rabbitmqv1.TransportURLSecretTransportURLKey: []byte(fmt.Sprintf("rabbit://%s/fake", name)),
 	}
 
-	if quorum {
-		secretData["quorumqueues"] = []byte("true")
+	if queueType.IsQuorumBased() {
+		secretData[rabbitmqv1.TransportURLSecretQuorumQueuesKey] = []byte("true")
+	}
+	if queueType == rabbitmqv1.QueueTypeQuorumStreams {
+		secretData[rabbitmqv1.TransportURLSecretStreamFanoutKey] = []byte("true")
 	}
 
 	return tc.CreateSecret(

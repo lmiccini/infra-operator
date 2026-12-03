@@ -1589,11 +1589,14 @@ spec:
               queueType:
                 description: |-
                   QueueType - the default queue type for the cluster.
-                  Allowed values: Mirrored, Quorum. New clusters default to Quorum.
+                  Allowed values: Mirrored, Quorum, QuorumStreams. New clusters default to Quorum.
                   Existing clusters without a value default to Mirrored.
+                  QuorumStreams uses quorum queues for regular traffic and a stream queue per
+                  fanout exchange, and requires RabbitMQ 3.9 or later.
                 enum:
                 - Mirrored
                 - Quorum
+                - QuorumStreams
                 - ""
                 type: string
               rabbitmq:

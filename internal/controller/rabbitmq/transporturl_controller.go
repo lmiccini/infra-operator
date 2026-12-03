@@ -480,39 +480,45 @@ func (r *TransportURLReconciler) reconcileNormal(ctx context.Context, instance *
 		Log.Info(fmt.Sprintf("Using single host from secret: %s", string(h)))
 	}
 
-	// Determine quorum setting for secret generation
-	quorum := false
+	// Determine the queue type for secret generation. The secret advertises
+	// quorum queue mode and, separately, stream fanout mode so that consumers
+	// can distinguish Quorum from QuorumStreams.
+	queueType := rabbitmqv1.QueueType("")
 	if rabbitmqCRFound {
 		Log.Info(fmt.Sprintf("Found RabbitMQ CR: %s", rabbitmqCR.Name))
 
-		// Determine quorum setting - prefer Spec over Status
-		// Spec represents the configured queue type and is set immediately when the CR is created,
-		// while Status.QueueType is updated asynchronously after cluster initialization.
-		// This prevents a race condition where TransportURL reconciles before Status.QueueType is set.
+		// Prefer Spec over Status: Spec represents the configured queue type
+		// and is set immediately when the CR is created, while Status.QueueType
+		// is updated asynchronously after cluster initialization. This prevents
+		// a race condition where TransportURL reconciles before
+		// Status.QueueType is set.
 		if rabbitmqCR.Spec.QueueType != nil {
-			quorum = *rabbitmqCR.Spec.QueueType == rabbitmqv1.QueueTypeQuorum
-			Log.Info(fmt.Sprintf("Setting quorum to: %t based on spec QueueType", quorum))
+			queueType = *rabbitmqCR.Spec.QueueType
+			Log.Info("Setting queue type based on spec QueueType", "queueType", queueType)
 		} else if rabbitmqCR.Status.QueueType != "" {
-			quorum = rabbitmqCR.Status.QueueType == rabbitmqv1.QueueTypeQuorum
-			Log.Info(fmt.Sprintf("Setting quorum to: %t based on status QueueType (spec not set)", quorum))
+			queueType = rabbitmqCR.Status.QueueType
+			Log.Info("Setting queue type based on status QueueType (spec not set)", "queueType", queueType)
 		} else {
-			// Default to false if neither is set - this should not normally happen
-			// as the webhook should always set Spec.QueueType
-			Log.Info("WARNING: Setting quorum to: false (neither spec nor status QueueType set - this is unexpected)",
+			// Default to empty if neither is set - this should not normally
+			// happen as the webhook should always set Spec.QueueType.
+			Log.Info("WARNING: neither spec nor status QueueType set - this is unexpected",
 				"rabbitmq", rabbitmqCR.Name,
 				"namespace", rabbitmqCR.Namespace)
 		}
 
-		// Update QueueType and add annotation to signal change
-		if rabbitmqCR.Status.QueueType != instance.Status.QueueType {
-			Log.Info(fmt.Sprintf("Updating transportURL Status.QueueType from %s to %s", instance.Status.QueueType, rabbitmqCR.Status.QueueType))
-			instance.Status.QueueType = rabbitmqCR.Status.QueueType
+		// Update QueueType and add annotation to signal change. Use the
+		// resolved queue type (Spec first) so dependent controllers are
+		// notified as soon as the spec changes, without waiting for the
+		// RabbitMq controller to catch up in Status.
+		if queueType != instance.Status.QueueType {
+			Log.Info("Updating transportURL Status.QueueType", "from", instance.Status.QueueType, "to", queueType)
+			instance.Status.QueueType = queueType
 
 			// Signal change to dependent controllers via annotation
 			if instance.Annotations == nil {
 				instance.Annotations = make(map[string]string)
 			}
-			instance.Annotations["rabbitmq.openstack.org/queuetype-hash"] = fmt.Sprintf("%s-%d", rabbitmqCR.Status.QueueType, time.Now().Unix())
+			instance.Annotations["rabbitmq.openstack.org/queuetype-hash"] = fmt.Sprintf("%s-%d", queueType, time.Now().Unix())
 		}
 	}
 
@@ -522,7 +528,7 @@ func (r *TransportURLReconciler) reconcileNormal(ctx context.Context, instance *
 	// existing mutable secret.
 	if instance.Status.PreviousRabbitmqUserRef != "" && instance.Status.PreviousSecretName == "" {
 		// First reconcile after rotation detection: create new immutable secret
-		newSecret, hash, err := r.createImmutableTransportSecret(ctx, instance, finalUsername, finalPassword, hosts, string(port), vhostName, tlsEnabled, quorum)
+		newSecret, hash, err := r.createImmutableTransportSecret(ctx, instance, finalUsername, finalPassword, hosts, string(port), vhostName, tlsEnabled, queueType)
 		if err != nil {
 			instance.Status.Conditions.Set(condition.FalseCondition(
 				rabbitmqv1.TransportURLReadyCondition,
@@ -540,7 +546,7 @@ func (r *TransportURLReconciler) reconcileNormal(ctx context.Context, instance *
 			"previousSecret", instance.Status.PreviousSecretName)
 	} else if instance.Status.PreviousSecretName == "" {
 		// Normal path: create/patch mutable secret
-		secret := r.createTransportURLSecret(instance, finalUsername, finalPassword, hosts, string(port), vhostName, tlsEnabled, quorum)
+		secret := r.createTransportURLSecret(instance, finalUsername, finalPassword, hosts, string(port), vhostName, tlsEnabled, queueType)
 
 		// After credential rotation, SecretName points to an immutable secret
 		// with a content-hash suffix. If the transport URL data hasn't changed,
@@ -662,7 +668,7 @@ func (r *TransportURLReconciler) createTransportURLSecret(
 	port string,
 	vhost string,
 	tlsEnabled bool,
-	quorum bool,
+	queueType rabbitmqv1.QueueType,
 ) *corev1.Secret {
 	query := "?ssl=0"
 	if tlsEnabled {
@@ -696,10 +702,13 @@ func (r *TransportURLReconciler) createTransportURLSecret(
 	transportURL := fmt.Sprintf("rabbit://%s%s%s", strings.Join(hostParts, ","), vhost, query)
 
 	data := map[string][]byte{
-		"transport_url": []byte(transportURL),
+		rabbitmqv1.TransportURLSecretTransportURLKey: []byte(transportURL),
 	}
-	if quorum {
-		data["quorumqueues"] = []byte("true")
+	if queueType.IsQuorumBased() {
+		data[rabbitmqv1.TransportURLSecretQuorumQueuesKey] = []byte("true")
+	}
+	if queueType == rabbitmqv1.QueueTypeQuorumStreams {
+		data[rabbitmqv1.TransportURLSecretStreamFanoutKey] = []byte("true")
 	}
 
 	return &corev1.Secret{
@@ -724,9 +733,9 @@ func (r *TransportURLReconciler) createImmutableTransportSecret(
 	port string,
 	vhost string,
 	tlsEnabled bool,
-	quorum bool,
+	queueType rabbitmqv1.QueueType,
 ) (*corev1.Secret, string, error) {
-	template := r.createTransportURLSecret(instance, username, password, hosts, port, vhost, tlsEnabled, quorum)
+	template := r.createTransportURLSecret(instance, username, password, hosts, port, vhost, tlsEnabled, queueType)
 
 	contentHash, err := oko_secret.Hash(template)
 	if err != nil {
