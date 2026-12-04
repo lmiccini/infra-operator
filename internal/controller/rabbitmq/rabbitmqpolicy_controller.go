@@ -42,6 +42,10 @@ import (
 
 const policyFinalizer = "rabbitmqpolicy.openstack.org/finalizer"
 
+// policyRequeueInterval is how often a ready policy is re-applied to the
+// broker, so a policy deleted directly in RabbitMQ is restored.
+const policyRequeueInterval = 10 * time.Minute
+
 // RabbitMQPolicyReconciler reconciles a RabbitMQPolicy object
 //
 //nolint:revive
@@ -198,7 +202,7 @@ func (r *RabbitMQPolicyReconciler) reconcileNormal(ctx context.Context, instance
 	instance.Status.Conditions.MarkTrue(condition.ReadyCondition, condition.ReadyMessage)
 	instance.Status.ObservedGeneration = instance.Generation
 
-	return ctrl.Result{}, nil
+	return ctrl.Result{RequeueAfter: policyRequeueInterval}, nil
 }
 
 func (r *RabbitMQPolicyReconciler) reconcileDelete(ctx context.Context, instance *rabbitmqv1.RabbitMQPolicy, h *helper.Helper) (ctrl.Result, error) {

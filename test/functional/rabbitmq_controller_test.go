@@ -107,6 +107,11 @@ var _ = Describe("RabbitMQ Controller", func() {
 
 	When("a RabbitMQ cluster uses QuorumStreams queues", func() {
 		BeforeEach(func() {
+			// The policy controller talks to the management API to apply and
+			// delete policies, so point it at the mock server.
+			SetupMockRabbitMQAPI()
+			DeferCleanup(StopMockRabbitMQAPI)
+
 			spec := GetDefaultRabbitMQSpec()
 			spec["queueType"] = "QuorumStreams"
 			rabbitmq := CreateRabbitMQ(rabbitmqName, spec)
@@ -140,6 +145,25 @@ var _ = Describe("RabbitMQ Controller", func() {
 			Expect(cleanupPolicy.Spec.ApplyTo).To(Equal("queues"))
 			Expect(cleanupPolicy.Spec.Pattern).To(Equal(".*_fanout_.*"))
 			Expect(string(cleanupPolicy.Spec.Definition.Raw)).To(ContainSubstring("expires"))
+		})
+
+		It("should recreate a policy deleted out-of-band", func() {
+			policyName := types.NamespacedName{
+				Name:      rabbitmqName.Name + "-stream-fanout",
+				Namespace: namespace,
+			}
+			policy := GetRabbitMQPolicy(policyName)
+			deletedUID := policy.UID
+
+			Expect(th.K8sClient.Delete(th.Ctx, policy)).To(Succeed())
+
+			// The policy is owned by the RabbitMq resource; deleting it must
+			// enqueue the owner, which recreates the policy.
+			Eventually(func(g Gomega) {
+				recreated := &rabbitmqv1.RabbitMQPolicy{}
+				g.Expect(th.K8sClient.Get(th.Ctx, policyName, recreated)).To(Succeed())
+				g.Expect(recreated.UID).NotTo(Equal(deletedUID))
+			}, timeout, interval).Should(Succeed())
 		})
 	})
 

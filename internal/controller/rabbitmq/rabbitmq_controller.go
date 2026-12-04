@@ -1866,6 +1866,11 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&corev1.Secret{}).
 		Owns(&corev1.ConfigMap{}).
 		Owns(&policyv1.PodDisruptionBudget{}).
+		// Recreate policies deleted out-of-band. The generation predicate
+		// ignores status-only updates from the policy controller, which would
+		// otherwise bounce back and forth with the RabbitMq watches.
+		Owns(&rabbitmqv1beta1.RabbitMQPolicy{},
+			builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Watches(
 			&corev1.Secret{},
 			handler.EnqueueRequestsFromMapFunc(r.findObjectsForSrc),
