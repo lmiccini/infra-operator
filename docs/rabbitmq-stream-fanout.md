@@ -188,14 +188,16 @@ Setting `spec.queueType: QuorumStreams` on the `RabbitMq` CR makes the operator
 create two `RabbitMQPolicy` resources in the cluster namespace. Both are owned
 by the `RabbitMq` resource and reconciled by the policy controller:
 
-| Resource | Broker policy | Pattern | Definition |
-|----------|---------------|---------|------------|
-| `<cluster>-stream-fanout` | `stream-fanout` | `.*_fanout$` | `max-length-bytes: 15000000`, `stream-max-segment-size-bytes: 5000000` |
-| `<cluster>-fanout-queue-cleanup` | `fanout-queue-cleanup` | `.*_fanout_.*` | `expires: 3600000` |
+| Resource | Broker policy | Pattern | Apply to | Definition |
+|----------|---------------|---------|----------|------------|
+| `<cluster>-stream-fanout` | `stream-fanout` | `.*_fanout$` | `streams` | `max-length-bytes: 15000000`, `stream-max-segment-size-bytes: 5000000` |
+| `<cluster>-fanout-queue-cleanup` | `fanout-queue-cleanup` | `.*_fanout_.*` | `queues` | `expires: 3600000` |
 
-The first pattern matches only the stream queue `{topic}_fanout`, so the
-stream-specific definition is not applied to per-subscriber quorum queues. The
-second pattern matches the legacy per-subscriber queues
+The first policy applies only to stream queues and its pattern matches only the
+stream queue `{topic}_fanout`, so the stream-specific definition is not applied
+to per-subscriber queues. The second applies to all queue types because the
+legacy fanout queues may be classic or quorum depending on when they were
+created; its pattern matches the legacy per-subscriber queues
 `{topic}_fanout_{unique}` and deletes them after one hour without a consumer,
 removing the queues left behind once clients switch to stream fanout. Queues
 still in use have a consumer and are not affected. The values above are
@@ -247,8 +249,8 @@ metadata:
 spec:
   rabbitmqClusterName: rabbitmq
   name: stream-fanout
-  pattern: ".*_fanout.*"
-  applyTo: queues
+  pattern: ".*_fanout$"
+  applyTo: streams
   priority: 0
   definition:
     max-length-bytes: 15000000
@@ -263,6 +265,7 @@ Notes:
 - The policy is required when `rabbit_transient_queues_ttl=0`; otherwise the
   stream has neither age nor size limit.
 - The policy matches the stream queue name `{topic}_fanout`.
+- `applyTo: streams` requires RabbitMQ 3.12 or newer.
 - `RabbitMQPolicy` accepts an arbitrary policy `Definition` as JSON
   (`apis/rabbitmq/v1beta1/rabbitmqpolicy_types.go:40-58`). The existing sample
   is `config/samples/rabbitmq_v1beta1_rabbitmqpolicy.yaml`; policy creation in

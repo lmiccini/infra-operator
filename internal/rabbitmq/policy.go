@@ -69,6 +69,7 @@ func StreamFanoutPolicy(instance *rabbitmqv1.RabbitMq) (*rabbitmqv1.RabbitMQPoli
 		StreamFanoutPolicySuffix,
 		streamFanoutPolicyName,
 		streamFanoutPattern,
+		"streams",
 		map[string]interface{}{
 			"max-length-bytes":              DefaultStreamMaxLengthBytes,
 			"stream-max-segment-size-bytes": DefaultStreamMaxSegmentSizeBytes,
@@ -86,6 +87,10 @@ func FanoutQueueCleanupPolicy(instance *rabbitmqv1.RabbitMq) (*rabbitmqv1.Rabbit
 		FanoutQueueCleanupPolicySuffix,
 		fanoutQueueCleanupPolicyName,
 		legacyFanoutQueuePattern,
+		// The legacy per-subscriber queues may be classic or quorum depending
+		// on the queue type they were created under, so target all queue types.
+		// The pattern excludes stream queues, which have no trailing suffix.
+		"queues",
 		map[string]interface{}{
 			"expires": DefaultFanoutQueueExpiresMs,
 		},
@@ -99,6 +104,7 @@ func newQueuePolicy(
 	suffix string,
 	brokerPolicyName string,
 	pattern string,
+	applyTo string,
 	definition map[string]interface{},
 ) (*rabbitmqv1.RabbitMQPolicy, error) {
 	rawDefinition, err := json.Marshal(definition)
@@ -117,7 +123,7 @@ func newQueuePolicy(
 			Pattern:             pattern,
 			Definition:          apiextensionsv1.JSON{Raw: rawDefinition},
 			Priority:            0,
-			ApplyTo:             "queues",
+			ApplyTo:             applyTo,
 		},
 	}, nil
 }

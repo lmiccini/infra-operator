@@ -127,7 +127,7 @@ var _ = Describe("RabbitMQ Controller", func() {
 			})
 			Expect(streamPolicy.Spec.RabbitmqClusterName).To(Equal(rabbitmqName.Name))
 			Expect(streamPolicy.Spec.Name).To(Equal("stream-fanout"))
-			Expect(streamPolicy.Spec.ApplyTo).To(Equal("queues"))
+			Expect(streamPolicy.Spec.ApplyTo).To(Equal("streams"))
 			Expect(streamPolicy.Spec.Pattern).To(Equal(".*_fanout$"))
 			Expect(string(streamPolicy.Spec.Definition.Raw)).To(ContainSubstring("max-length-bytes"))
 			Expect(string(streamPolicy.Spec.Definition.Raw)).To(ContainSubstring("stream-max-segment-size-bytes"))

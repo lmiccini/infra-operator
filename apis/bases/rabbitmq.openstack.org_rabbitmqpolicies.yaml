@@ -66,11 +66,16 @@ spec:
             properties:
               applyTo:
                 default: all
-                description: ApplyTo - what to apply the policy to
+                description: |-
+                  ApplyTo - what to apply the policy to. classic_queues, quorum_queues and
+                  streams require RabbitMQ 3.12 or newer.
                 enum:
-                - queues
-                - exchanges
                 - all
+                - classic_queues
+                - exchanges
+                - queues
+                - quorum_queues
+                - streams
                 type: string
               definition:
                 description: Definition - policy definition as key-value pairs

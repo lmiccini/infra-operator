@@ -52,9 +52,10 @@ type RabbitMQPolicySpec struct {
 	Priority int `json:"priority"`
 
 	// +kubebuilder:validation:Optional
-	// +kubebuilder:validation:Enum=queues;exchanges;all
+	// +kubebuilder:validation:Enum=all;classic_queues;exchanges;queues;quorum_queues;streams
 	// +kubebuilder:default=all
-	// ApplyTo - what to apply the policy to
+	// ApplyTo - what to apply the policy to. classic_queues, quorum_queues and
+	// streams require RabbitMQ 3.12 or newer.
 	ApplyTo string `json:"applyTo"`
 }
 

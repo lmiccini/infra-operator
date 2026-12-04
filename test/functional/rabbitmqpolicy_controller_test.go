@@ -95,6 +95,27 @@ var _ = Describe("RabbitMQPolicy controller", func() {
 		})
 	})
 
+	When("a RabbitMQPolicy targets stream queues", func() {
+		BeforeEach(func() {
+			spec := map[string]any{
+				"rabbitmqClusterName": rabbitmqClusterName.Name,
+				"pattern":             ".*_fanout$",
+				"applyTo":             "streams",
+				"definition": map[string]interface{}{
+					"max-length-bytes": 15000000,
+				},
+			}
+			policy := CreateRabbitMQPolicy(policyName, spec)
+			DeferCleanup(th.DeleteInstance, policy)
+		})
+
+		It("should accept the streams applyTo value", func() {
+			policy := GetRabbitMQPolicy(policyName)
+			Expect(policy.Spec.ApplyTo).To(Equal("streams"))
+			Expect(policy.Spec.Pattern).To(Equal(".*_fanout$"))
+		})
+	})
+
 	When("a RabbitMQPolicy references non-existent cluster", func() {
 		var policyBadCluster types.NamespacedName
 

@@ -55,8 +55,8 @@ func TestStreamFanoutPolicy(t *testing.T) {
 	if policy.Spec.Name != "stream-fanout" {
 		t.Errorf("broker policy name = %q, want stream-fanout", policy.Spec.Name)
 	}
-	if policy.Spec.ApplyTo != "queues" {
-		t.Errorf("applyTo = %q, want queues", policy.Spec.ApplyTo)
+	if policy.Spec.ApplyTo != "streams" {
+		t.Errorf("applyTo = %q, want streams", policy.Spec.ApplyTo)
 	}
 	if !regexp.MustCompile(policy.Spec.Pattern).MatchString("neutron_fanout") {
 		t.Errorf("pattern %q should match stream queue neutron_fanout", policy.Spec.Pattern)
