@@ -90,7 +90,21 @@ config:
   DELTA: "30"     # Staleness threshold in seconds (range: 10-300)
 ```
 
-Detection latency: Up to `POLL + DELTA` seconds (worst case: 75 seconds with defaults).
+Detection latency: Up to `POLL + DELTA` seconds (worst case: 75 seconds with defaults). When `FENCE_AFTER_DOWN_CYCLES` is greater than 1, fencing is deferred by roughly `(FENCE_AFTER_DOWN_CYCLES - 1) * POLL` additional seconds.
+
+#### Fencing Grace Period (Optional)
+
+Tolerate transient outages (for example, a brief RabbitMQ disconnect) before fencing a host. A host must be detected as down for `FENCE_AFTER_DOWN_CYCLES` consecutive poll cycles before it is fenced. The default of `1` fences on first detection; `3` grants roughly `2 * POLL` seconds (~90 s at the defaults) for the host to recover on its own.
+
+```yaml
+config:
+  POLL: "45"
+  FENCE_AFTER_DOWN_CYCLES: "3"  # tolerate ~90s before fencing
+```
+
+- Counter is per-host, in-memory, and resets as soon as the host stops being reported down or the pod restarts (erring toward waiting longer, never fencing early).
+- Safety gates (global threshold, all-services-stale, per-aggregate limits) still evaluate the full set of down hosts; the grace period only narrows which hosts are eligible to fence.
+- While hosts are held in the grace period, InstanceHA emits one aggregated `HostDownGrace` Kubernetes event per cycle and increments the `instanceha_fencing_deferred_total` Prometheus counter per host.
 
 #### Heartbeat Verification (Optional)
 
@@ -124,6 +138,7 @@ InstanceHA evaluates multiple gates before fencing a host:
 | Gate | Purpose | Configuration |
 |------|---------|---------------|
 | K8s API connectivity | Blocks fencing when the pod is network-isolated | `K8S_API_CHECK_INTERVAL` (auto-enabled) |
+| Fencing grace period | Defers fencing until a host has been down for N consecutive cycles | `FENCE_AFTER_DOWN_CYCLES` |
 | Heartbeat cliff detection | Blocks fencing when many hosts go silent simultaneously | `HEARTBEAT_CLIFF_THRESHOLD`, `HEARTBEAT_CLIFF_MAX_CYCLES` |
 | All-services-stale check | Blocks fencing when all compute services appear down | Automatic (no config) |
 | Global threshold | Blocks fencing when percentage of failed hosts exceeds limit | `THRESHOLD` |
@@ -273,6 +288,7 @@ oc logs -n openstack deployment/instanceha | grep -i kdump
 | Balanced (default) | `POLL: 45`, `DELTA: 30`, `CHECK_HEARTBEAT: true` | Good balance of speed and accuracy |
 | Minimize false positives | `POLL: 60`, `DELTA: 60`, `CHECK_HEARTBEAT: true`, `HEARTBEAT_TIMEOUT: 180` | Tolerate longer network disruptions |
 | Very large scale (500+ nodes) | `POLL: 120`, `DELTA: 60`, `CHECK_HEARTBEAT: true` | Reduce Nova API load |
+| Tolerate transient RabbitMQ disconnects | `FENCE_AFTER_DOWN_CYCLES: 3`, `POLL: 45` | Wait ~90 s before fencing; host can reconnect on its own |
 
 ---
 
@@ -966,6 +982,17 @@ Deploy Prometheus alerting for mass fencing events:
     summary: "Fencing rate limiter active - failures queued"
 ```
 
+### Node Tuning for Heartbeat Bursts
+
+At steady state (~33 packets/s for 1000 nodes) no kernel tuning is needed. If many computes send at the same instant (boot storm, partition recovery), the burst is limited by the kernel UDP receive queue. The listener requests 4 MiB `SO_RCVBUF`; the kernel clamps to `net.core.rmem_max` (default 212 KiB) and doubles it. With the stock limit that leaves ~332 heartbeat slots, short of a 1000-node burst. Raise it on nodes that run the InstanceHA pod:
+
+```ini
+[sysctl]
+net.core.rmem_max = 4194304
+```
+
+Apply via a `Tuned` resource or `MachineConfig`. `net.core.rmem_max` is kernel-global, so it must be set on the node, not inside the pod. Lost heartbeats are retried on the next 30 s interval and `HEARTBEAT_TIMEOUT` (120 s) tolerates three lost rounds, so failure detection is unaffected even without the tuning. See [instanceha_heartbeat_performance.md](instanceha_heartbeat_performance.md#node-tuning-for-1000-nodes) for measurements.
+
 ### Heartbeat Network Isolation
 
 At scale, isolate heartbeat traffic from the Nova API network:
@@ -1342,6 +1369,7 @@ Without this, evacuations of instances with encrypted volumes fail with Barbican
 | **Safety** | | | | |
 | `THRESHOLD` | int | 50 | 0-100 | Global failure percentage threshold |
 | `MAX_HOSTS_PER_CYCLE` | int | 10 | 1-200 | Maximum hosts fenced per cycle |
+| `FENCE_AFTER_DOWN_CYCLES` | int | 1 | 1-100 | Consecutive down cycles before fencing; 1 = immediate, higher values grant `~(N-1)*POLL` s grace period |
 | `HEARTBEAT_CLIFF_THRESHOLD` | int | 50 | 10-100 | Heartbeat drop percentage for cliff detection |
 | `HEARTBEAT_CLIFF_MAX_CYCLES` | int | 3 | 1-20 | Cycles before cliff detection expires |
 | `K8S_API_CHECK_INTERVAL` | int | 15 | 5-120 | K8s API connectivity check interval |
@@ -1375,7 +1403,8 @@ Without this, evacuations of instances with encrypted volumes fail with Barbican
 
 | Event | Type | Trigger |
 |-------|------|---------|
-| `HostDown` | Warning | Host detected as down |
+| `HostDown` | Warning | Host detected as down (message includes `N/M` cycle count when `FENCE_AFTER_DOWN_CYCLES` > 1) |
+| `HostDownGrace` | Warning | One or more hosts within the fencing grace period; one aggregated cluster-level event per cycle |
 | `FencingStarted` | Normal | Fencing initiated |
 | `FencingSucceeded` | Normal | Host powered off successfully |
 | `FencingFailed` | Warning | Fencing operation failed |
