@@ -51,6 +51,7 @@ import (
 	webhooknetworkv1beta1 "github.com/openstack-k8s-operators/infra-operator/internal/webhook/network/v1beta1"
 	webhookrabbitmqv1beta1 "github.com/openstack-k8s-operators/infra-operator/internal/webhook/rabbitmq/v1beta1"
 	webhookredisv1beta1 "github.com/openstack-k8s-operators/infra-operator/internal/webhook/redis/v1beta1"
+	webhookremediationv1beta1 "github.com/openstack-k8s-operators/infra-operator/internal/webhook/remediation/v1beta1"
 
 	// +kubebuilder:scaffold:imports
 	"context"
@@ -452,6 +453,10 @@ func main() {
 		}
 		if err := webhooknetworkv1beta1.SetupReservationWebhookWithManager(mgr); err != nil {
 			setupLog.Error(err, "unable to create webhook", "webhook", "Reservation")
+			os.Exit(1)
+		}
+		if err := webhookremediationv1beta1.SetupPodRemediatorWebhookWithManager(mgr); err != nil {
+			setupLog.Error(err, "unable to create webhook", "webhook", "PodRemediator")
 			os.Exit(1)
 		}
 		checker = mgr.GetWebhookServer().StartedChecker()

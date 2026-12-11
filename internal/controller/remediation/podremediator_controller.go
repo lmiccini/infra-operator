@@ -20,6 +20,8 @@ package remediation
 import (
 	"context"
 	"fmt"
+	"os"
+	"strings"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -107,6 +109,49 @@ func (r *PodRemediatorReconciler) GetLogger(ctx context.Context) logr.Logger {
 	return log.FromContext(ctx).WithName("Controllers").WithName("PodRemediator")
 }
 
+func getPodRemediatorAllowedNamespaces() []string {
+	env := os.Getenv("PODREMEDIATOR_ALLOWED_NAMESPACES")
+	if env == "" {
+		return nil
+	}
+	parts := strings.Split(env, ",")
+	allowed := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if v := strings.TrimSpace(p); v != "" {
+			allowed = append(allowed, v)
+		}
+	}
+	return allowed
+}
+
+func isPodRemediatorNamespaceAllowed(ns string, allowed []string) bool {
+	for _, a := range allowed {
+		if a == ns {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *PodRemediatorReconciler) validateNamespaceScope(instance *remediationv1.PodRemediator) error {
+	allowed := getPodRemediatorAllowedNamespaces()
+	if len(allowed) == 0 {
+		// Secure default: only own namespace allowed when allowlist not configured
+		for _, ns := range instance.Spec.Namespaces {
+			if ns != instance.Namespace {
+				return fmt.Errorf("cross-namespace scope not allowed: namespace %s not in PodRemediator %s/%s own namespace; configure PODREMEDIATOR_ALLOWED_NAMESPACES to allow cross-namespace", ns, instance.Namespace, instance.Name)
+			}
+		}
+		return nil
+	}
+	for _, ns := range instance.Spec.Namespaces {
+		if !isPodRemediatorNamespaceAllowed(ns, allowed) {
+			return fmt.Errorf("namespace %s not in PODREMEDIATOR_ALLOWED_NAMESPACES allowlist", ns)
+		}
+	}
+	return nil
+}
+
 //+kubebuilder:rbac:groups=remediation.openstack.org,resources=podremediators,verbs=get;list;watch;create;update;patch;delete
 //+kubebuilder:rbac:groups=remediation.openstack.org,resources=podremediators/status,verbs=get;update;patch
 //+kubebuilder:rbac:groups=remediation.openstack.org,resources=podremediators/finalizers,verbs=update;patch
@@ -161,6 +206,22 @@ func (r *PodRemediatorReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		condition.UnknownCondition(condition.InputReadyCondition, condition.InitReason, "Checking NHC/SNR availability"),
 	)
 	instance.Status.Conditions.Init(&cl)
+
+	// Validate namespace scope (CVE-2026-133354 finding 2) - prevent tenant from scoping
+	// deletions to arbitrary namespaces. When PODREMEDIATOR_ALLOWED_NAMESPACES is set,
+	// each entries must be in allowlist; when not set, only own namespace is allowed.
+	if err := r.validateNamespaceScope(instance); err != nil {
+		Log.Info("PodRemediator namespace scope not allowed, skipping reconcile", "namespace", instance.Namespace, "error", err)
+		instance.Status.Conditions.Set(condition.FalseCondition(
+			condition.ReadyCondition,
+			condition.ErrorReason,
+			condition.SeverityWarning,
+			"namespace scope not allowed: %s", err.Error()))
+		if !instance.DeletionTimestamp.IsZero() {
+			controllerutil.RemoveFinalizer(instance, helper.GetFinalizer())
+		}
+		return ctrl.Result{}, nil
+	}
 
 	if (instance.DeletionTimestamp.IsZero() && controllerutil.AddFinalizer(instance, helper.GetFinalizer())) || isNewInstance {
 		return ctrl.Result{}, nil
